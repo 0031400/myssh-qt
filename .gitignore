@@ -1,0 +1,66 @@
+# 构建输出
+build/
+build-*/
+out/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+build.ninja
+.ninja_deps
+.ninja_log
+compile_commands.json
+*.obj
+*.o
+*.pdb
+*.ilk
+*.idb
+*.exe
+*.dll
+*.lib
+*.exp
+*.manifest
+
+# 运行数据（profiles.json 里有明文密码/私钥口令，不要提交）
+data/
+**/data/
+*.corrupt-*
+
+# 调试 / 测试临时文件
+*.log
+trace.txt
+keylog.txt
+kbdlog.txt
+*.shot
+shot*.png
+test_sftp_root/
+downloads/
+
+# 第三方依赖（third_party/sonde 按文档用 git clone v1.18.0 获取）
+third_party/sonde/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# IDE / 编辑器
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.swp
+*~
+
+# 本地环境配置（本机 Qt / vcpkg / VS 路径等，不要提交）
+build.local.bat
+*.local
+*.local.bat
+.env
+CMakeUserPresets.json
+.clangd
+.claude/settings.local.json
+
+# clangd
+.cache/
