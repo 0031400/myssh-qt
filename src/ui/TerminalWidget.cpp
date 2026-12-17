@@ -310,10 +310,11 @@ void TerminalWidget::paintEvent(QPaintEvent *)
                 continue;
             }
 
-            // 合并连续、同样式的窄字符
+            // 合并连续、同样式的窄字符画背景；字形按单元格位置逐个绘制，
+            // 保证字形步进与网格（选区、光标、鼠标命中）严格对齐，不会因字体
+            // 实际 advance 与单元格宽度有小数差而累积偏移。
             const Style runStyle = resolveStyle(cell, selectedHere, cursorFilled);
             const int startCol = col;
-            QString text;
             while (col < cols) {
                 const Cell &c = cells[col];
                 if (c.isWideContinuation())
@@ -327,8 +328,6 @@ void TerminalWidget::paintEvent(QPaintEvent *)
                 const Style s2 = resolveStyle(c, sel, curFill);
                 if (s2 != runStyle)
                     break;
-                int cp = c.rune <= 0 ? ' ' : c.rune;
-                text.append(QString::fromUcs4(reinterpret_cast<const uint *>(&cp), 1));
                 ++col;
             }
             const double x = m_padX + startCol * m_cellWidth;
@@ -337,7 +336,14 @@ void TerminalWidget::paintEvent(QPaintEvent *)
             if (!runStyle.hidden) {
                 p.setFont(fontFor(runStyle.bold, runStyle.italic));
                 p.setPen(runStyle.fg);
-                p.drawText(QPointF(x, baseline), text);
+                for (int c = startCol; c < col; ++c) {
+                    int cp = cells[c].rune <= 0 ? ' ' : cells[c].rune;
+                    if (cp == ' ')
+                        continue;
+                    const uint u = static_cast<uint>(cp);
+                    const QString ch = QString::fromUcs4(&u, 1);
+                    p.drawText(QPointF(m_padX + c * m_cellWidth, baseline), ch);
+                }
             }
             if (runStyle.underline) {
                 p.setPen(runStyle.fg);
