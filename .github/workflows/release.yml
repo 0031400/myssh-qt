@@ -1,0 +1,329 @@
+name: Build Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（不含 v 前缀，例如 1.0.0）'
+        required: true
+        default: '1.0.0'
+
+permissions:
+  contents: write
+
+env:
+  QT_VERSION: '6.8.3'
+
+jobs:
+  build:
+    name: ${{ matrix.rid }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: windows-x64-msvc
+            os: windows-latest
+            platform: windows-msvc
+            msbuild_arch: x64
+            qt_arch: win64_msvc2022_64
+            vcpkg_triplet: x64-windows
+          - rid: windows-arm64-msvc
+            os: windows-latest
+            platform: windows-msvc
+            msbuild_arch: ARM64
+            qt_arch: win64_msvc2022_arm64_cross_compiled
+            vcpkg_triplet: arm64-windows
+          - rid: windows-x64-mingw
+            os: windows-latest
+            platform: windows-mingw
+          - rid: linux-x64-gcc
+            os: ubuntu-24.04
+            platform: linux
+            qt_host: linux
+            qt_arch: linux_gcc_64
+          - rid: linux-arm64-gcc
+            os: ubuntu-24.04-arm
+            platform: linux
+            qt_host: linux_arm64
+            qt_arch: linux_gcc_arm64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            VERSION="${{ inputs.version }}"
+          else
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          echo "APP_VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "ARCHIVE_NAME=myssh-${VERSION}-${{ matrix.rid }}.zip" >> "$GITHUB_ENV"
+
+      # ---------------- Windows MSVC (x64 / arm64 cross) ----------------
+      - name: Install host Qt (MSVC x64 tools)
+        if: matrix.rid == 'windows-arm64-msvc'
+        id: qt_host
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          dir: ${{ github.workspace }}/qt-host
+          cache: true
+          cache-key-prefix: ${{ matrix.rid }}-host-qt
+          set-env: false
+          add-tools-to-path: false
+
+      - name: Install Qt (MSVC)
+        if: matrix.platform == 'windows-msvc'
+        id: qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: windows
+          target: desktop
+          arch: ${{ matrix.qt_arch }}
+          dir: ${{ github.workspace }}/qt
+          cache: true
+          cache-key-prefix: ${{ matrix.rid }}-qt
+          set-env: false
+          add-tools-to-path: false
+
+      - name: Install libssh via vcpkg
+        if: matrix.platform == 'windows-msvc'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = $env:VCPKG_ROOT
+          if (-not $root) { $root = 'C:\vcpkg' }
+          & "$root\vcpkg.exe" install libssh --triplet "${{ matrix.vcpkg_triplet }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "VCPKG_DIR=$root\installed\${{ matrix.vcpkg_triplet }}" | Out-File -Append -FilePath $env:GITHUB_ENV
+
+      - name: Configure and build (MSVC)
+        if: matrix.platform == 'windows-msvc'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $qtDir = "${{ steps.qt.outputs['qt-root-dir'] }}"
+          $cmakeArgs = @(
+            '-S', '.', '-B', 'build',
+            '-G', 'Visual Studio 17 2022', '-A', '${{ matrix.msbuild_arch }}', '-T', 'host=x64',
+            '-DCMAKE_BUILD_TYPE=Release',
+            "-DQT_DIR=$qtDir",
+            '-DVCPKG_DIR=$env:VCPKG_DIR'
+          )
+          if ('${{ matrix.rid }}' -eq 'windows-arm64-msvc') {
+            $cmakeArgs += "-DQT_HOST_PATH=${{ steps.qt_host.outputs['qt-root-dir'] }}"
+          }
+          & cmake @cmakeArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Deploy and package (MSVC)
+        if: matrix.platform == 'windows-msvc'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = 'build\Release'
+          $package = 'package'
+          New-Item -ItemType Directory -Force -Path $package | Out-Null
+          Copy-Item "$out\MySsh.exe", "$out\config.json" $package
+          if (Test-Path "$out\ssh.dll") {
+            Copy-Item "$out\ssh.dll" $package
+          } else {
+            Copy-Item "$env:VCPKG_DIR\bin\ssh.dll" $package
+          }
+          if (Test-Path "$out\libcrypto-*.dll") {
+            Copy-Item "$out\libcrypto-*.dll" $package
+          } else {
+            Copy-Item "$env:VCPKG_DIR\bin\libcrypto-*.dll" $package
+          }
+          $packageFull = (Resolve-Path $package).Path
+
+          $targetQt = "${{ steps.qt.outputs['qt-root-dir'] }}"
+          $deployArgs = @(
+            '--release',
+            '--no-translations',
+            '--no-system-d3d-compiler',
+            '--no-system-dxc-compiler',
+            '--no-opengl-sw',
+            '--no-quick-import',
+            '--no-network',
+            '--no-svg',
+            '--skip-plugin-types', 'generic,iconengines,imageformats,networkinformation,tls',
+            '--compiler-runtime',
+            '--dir', $packageFull
+          )
+          if ('${{ matrix.rid }}' -eq 'windows-arm64-msvc') {
+            $windeployqt = "${{ steps.qt_host.outputs['qt-root-dir'] }}\bin\windeployqt.exe"
+            $qtpaths = Join-Path $targetQt 'bin\qtpaths.bat'
+            if (-not (Test-Path $qtpaths)) { $qtpaths = Join-Path $targetQt 'bin\qtpaths.exe' }
+            $deployArgs += @('--qtpaths', $qtpaths)
+          } else {
+            $windeployqt = Join-Path $targetQt 'bin\windeployqt.exe'
+          }
+          & $windeployqt @deployArgs (Join-Path $packageFull 'MySsh.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Compress-Archive -Path "$package\*" -DestinationPath $env:ARCHIVE_NAME -Force
+
+      # ---------------- Windows MinGW64 (MSYS2) ----------------
+      - name: Setup MSYS2 (MinGW)
+        if: matrix.platform == 'windows-mingw'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            zip
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-qt6-base
+            mingw-w64-x86_64-libssh
+
+      - name: Build and package (MinGW)
+        if: matrix.platform == 'windows-mingw'
+        shell: msys2 {0}
+        run: |
+          set -e
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+
+          mkdir -p package
+          cp build/MySsh.exe build/config.json package/
+          # CMake 构建后已把 ssh.dll / libcrypto 复制到 build/
+          for dll in build/*.dll; do
+            if [ -f "$dll" ]; then cp "$dll" package/; fi
+          done
+          export PATH="/mingw64/share/qt6/bin:$PATH"
+          windeployqt6 --release \
+            --no-translations \
+            --no-system-d3d-compiler \
+            --no-system-dxc-compiler \
+            --no-opengl-sw \
+            --no-quick-import \
+            --no-network \
+            --no-svg \
+            --skip-plugin-types generic,iconengines,imageformats,networkinformation,tls \
+            --compiler-runtime \
+            --dir package package/MySsh.exe
+
+          # 只收集实际被依赖的 MinGW 运行时 / libssh 等 DLL（跳过 Windows 系统目录）
+          copy_deps() {
+            ldd "$1" 2>/dev/null | awk '/=> \// {print $1, $3}' | while read -r name path; do
+              case "$path" in
+                /mingw64/*|/clang64/*|/ucrt64/*) ;;
+                *) continue ;;
+              esac
+              if [ -f "$path" ] && [ ! -f "package/$name" ]; then
+                cp -L "$path" "package/$name"
+              fi
+            done
+          }
+          copy_deps build/MySsh.exe
+          for f in package/plugins/*/*.dll; do
+            if [ -f "$f" ]; then copy_deps "$f"; fi
+          done
+
+          (cd package && zip -r -9 "../$ARCHIVE_NAME" .)
+
+      # ---------------- Linux (Qt from aqt, GCC) ----------------
+      - name: Install Linux dependencies
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            ninja-build zip libssh-dev libssl-dev \
+            libgl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-render-util0 libxcb-shape0-dev libxcb-xinerama0 libxcb-xkb-dev
+
+      - name: Install Qt (Linux)
+        if: matrix.platform == 'linux'
+        id: qt_linux
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: ${{ matrix.qt_host }}
+          target: desktop
+          arch: ${{ matrix.qt_arch }}
+          cache: true
+          cache-key-prefix: ${{ matrix.rid }}-qt
+
+      - name: Build and package (Linux)
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          QT_DIR="${{ steps.qt_linux.outputs['qt-root-dir'] }}"
+          export LD_LIBRARY_PATH="$QT_DIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DQT_DIR="$QT_DIR"
+          cmake --build build
+
+          rm -rf package
+          mkdir -p package/lib package/plugins/platforms
+          cp build/MySsh build/config.json package/
+          cp -L "$QT_DIR/plugins/platforms/libqxcb.so" package/plugins/platforms/
+
+          # 只按 ldd 收集程序和平台插件真正用到的共享库
+          copy_deps() {
+            ldd "$1" | awk '/=> \// {print $1, $3}' | while read -r soname path; do
+              case "$soname" in
+                linux-vdso.so*|ld-linux*|libc.so*|libm.so*|libpthread.so*|libdl.so*|librt.so*|\
+                libresolv.so*|libutil.so*|libnsl.so*|libanl.so*|libBrokenLocale.so*|libthread_db.so*|\
+                libmvec.so*|libGL.so*|libGLX.so*|libGLdispatch.so*|libEGL.so*|libOpenGL.so*|\
+                libdrm.so*|libglapi.so*) continue ;;
+              esac
+              if [ -f "$path" ] && [ ! -e "package/lib/$soname" ]; then
+                cp -L "$path" "package/lib/$soname"
+              fi
+            done
+          }
+          copy_deps build/MySsh
+          copy_deps package/plugins/platforms/libqxcb.so
+
+          cat > package/run.sh <<'RUNEOF'
+          #!/bin/sh
+          DIR="$(cd "$(dirname "$0")" && pwd)"
+          export LD_LIBRARY_PATH="$DIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export QT_PLUGIN_PATH="$DIR/plugins"
+          export QT_QPA_PLATFORM_PLUGIN_PATH="$DIR/plugins/platforms"
+          export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-xcb}"
+          exec "$DIR/MySsh" "$@"
+          RUNEOF
+          chmod +x package/run.sh package/MySsh
+          (cd package && zip -r -9 "../$ARCHIVE_NAME" .)
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARCHIVE_NAME }}
+          path: ${{ env.ARCHIVE_NAME }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*.zip
