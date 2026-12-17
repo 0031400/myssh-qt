@@ -54,6 +54,18 @@ QColor blend(const QColor &a, const QColor &b, double t)
                             a.blueF() + (b.blueF() - a.blueF()) * t);
 }
 
+QString codePointToString(uint cp)
+{
+    if (cp <= 0xFFFF)
+        return QString(QChar(static_cast<ushort>(cp)));
+    cp -= 0x10000;
+    const QChar chars[2] = {
+        QChar(static_cast<ushort>(0xD800 + (cp >> 10))),
+        QChar(static_cast<ushort>(0xDC00 + (cp & 0x3FF)))
+    };
+    return QString(chars, 2);
+}
+
 } // namespace
 
 TerminalWidget::TerminalWidget(QWidget *parent)
@@ -293,8 +305,7 @@ void TerminalWidget::paintEvent(QPaintEvent *)
                 if (!st.hidden) {
                     p.setFont(fontFor(st.bold, st.italic));
                     p.setPen(st.fg);
-                    const uint cp = static_cast<uint>(cell.rune);
-                    const QString ch = QString::fromUcs4(&cp, 1);
+                    const QString ch = codePointToString(static_cast<uint>(cell.rune));
                     const double adv = QFontMetricsF(fontFor(st.bold, st.italic)).horizontalAdvance(ch);
                     p.drawText(QPointF(x + (m_cellWidth * 2 - adv) / 2.0, baseline), ch);
                 }
@@ -340,8 +351,7 @@ void TerminalWidget::paintEvent(QPaintEvent *)
                     int cp = cells[c].rune <= 0 ? ' ' : cells[c].rune;
                     if (cp == ' ')
                         continue;
-                    const uint u = static_cast<uint>(cp);
-                    const QString ch = QString::fromUcs4(&u, 1);
+                    const QString ch = codePointToString(static_cast<uint>(cp));
                     p.drawText(QPointF(m_padX + c * m_cellWidth, baseline), ch);
                 }
             }

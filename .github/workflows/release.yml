@@ -158,7 +158,6 @@ jobs:
             '--no-opengl-sw',
             '--no-quick-import',
             '--no-network',
-            '--no-svg',
             '--skip-plugin-types', 'generic,iconengines,imageformats,networkinformation,tls',
             '--compiler-runtime',
             '--dir', $packageFull
@@ -213,7 +212,6 @@ jobs:
             --no-opengl-sw \
             --no-quick-import \
             --no-network \
-            --no-svg \
             --skip-plugin-types generic,iconengines,imageformats,networkinformation,tls \
             --compiler-runtime \
             --dir package package/MySsh.exe
@@ -222,7 +220,7 @@ jobs:
           copy_deps() {
             ldd "$1" 2>/dev/null | awk '/=> \// {print $1, $3}' | while read -r name path; do
               case "$path" in
-                /mingw64/*|/clang64/*|/ucrt64/*) ;;
+                /mingw64/*|/clang64/*|/ucrt64/*|*/msys64/mingw64/*|*/msys64/clang64/*|*/msys64/ucrt64/*) ;;
                 *) continue ;;
               esac
               if [ -f "$path" ] && [ ! -f "package/$name" ]; then
