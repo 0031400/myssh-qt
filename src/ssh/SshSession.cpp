@@ -104,29 +104,27 @@ void SshShellSession::run(SshOptions options, int cols, int rows)
         if (n > 0) {
             const QByteArray chunk(buf, n);
             post([this, chunk] { emit dataReceived(chunk); });
+        } else if (n == SSH_AGAIN) {
+            // 超时/暂时无数据（libssh >= 0.11 超时返回 SSH_AGAIN）
         } else if (n == 0) {
-            if (m_stop.load()) {
-                stopped = true;
-            } else {
+#if defined(LIBSSH_VERSION_INT) && LIBSSH_VERSION_INT < SSH_VERSION_INT(0, 11, 0)
+            // libssh <= 0.10 在超时时也返回 0，必须用 ssh_channel_is_eof 区分真正的 EOF；
+            // 否则空闲 15ms 后就会误判断开连接（Linux 发行版自带的 libssh 0.10 即如此）。
+            if (!ssh_channel_is_eof(channel) && ssh_channel_is_open(channel) && !ssh_channel_is_closed(channel))
+                continue;
+#endif
+            if (!m_stop.load())
                 reason = QStringLiteral("远程主机关闭了连接");
-            }
             break;
         } else {
-            if (m_stop.load()) {
-                stopped = true;
-                break;
-            }
-            if (!ssh_channel_is_open(channel) || ssh_channel_is_eof(channel)) {
-                reason = QStringLiteral("连接中断");
-                break;
-            }
-            // 其他错误（如超时）继续尝试
-            if (ssh_get_error_code(session) != SSH_NO_ERROR) {
-                if (ssh_channel_is_closed(channel)) {
+            // SSH_ERROR：只有通道确实关闭/EOF 才视为断开
+            if (ssh_channel_is_eof(channel) || ssh_channel_is_closed(channel) || !ssh_channel_is_open(channel)) {
+                if (!m_stop.load())
                     reason = QStringLiteral("连接中断");
-                    break;
-                }
+                break;
             }
+            // 旧版 libssh（尤其 Windows 构建）超时可能返回 -1：稍等后继续，避免忙等
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
     }
     if (m_stop.load())
